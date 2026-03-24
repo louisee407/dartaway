@@ -92,9 +92,32 @@ export default function Home() {
       const rect = mapRef.current?.getBoundingClientRect();
       if (!rect) return;
 
+      // The SVG uses preserveAspectRatio="xMidYMid meet" by default.
+      // If the container aspect ratio ≠ svgWidth/svgHeight, the SVG is
+      // letterboxed (centred with empty bands). We must account for that
+      // offset, otherwise the dart lands beside the country.
+      const containerAspect = rect.width / rect.height;
+      const svgAspect = svgWidth / svgHeight;
+
+      let renderedW: number, renderedH: number, offsetX: number, offsetY: number;
+
+      if (containerAspect > svgAspect) {
+        // Wider container → bands on left & right
+        renderedH = rect.height;
+        renderedW = renderedH * svgAspect;
+        offsetX = (rect.width - renderedW) / 2;
+        offsetY = 0;
+      } else {
+        // Taller container → bands on top & bottom
+        renderedW = rect.width;
+        renderedH = renderedW / svgAspect;
+        offsetX = 0;
+        offsetY = (rect.height - renderedH) / 2;
+      }
+
       setDartTarget({
-        x: rect.left + (svgX / svgWidth) * rect.width,
-        y: rect.top + (svgY / svgHeight) * rect.height,
+        x: rect.left + offsetX + (svgX / svgWidth) * renderedW,
+        y: rect.top + offsetY + (svgY / svgHeight) * renderedH,
       });
       setPhase("flying");
     },
