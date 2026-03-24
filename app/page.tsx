@@ -1,101 +1,186 @@
-import Image from "next/image";
+"use client";
+
+import { useRef, useState, useCallback, useEffect } from "react";
+import WorldMap from "@/components/WorldMap";
+import DartAnimation from "@/components/DartAnimation";
+import CountryModal from "@/components/CountryModal";
+import ThrowButton from "@/components/ThrowButton";
+import { COUNTRIES, type Country } from "@/lib/countries";
+import type { WeatherResponse } from "@/app/api/weather/route";
+import type { CountryInfoResponse } from "@/app/api/country-info/route";
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+type Phase = "idle" | "preparing" | "flying" | "landed";
+
+// ─── Page ────────────────────────────────────────────────────────────────────
 
 export default function Home() {
-  return (
-    <div className="grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20 font-[family-name:var(--font-geist-sans)]">
-      <main className="flex flex-col gap-8 row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="https://nextjs.org/icons/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="list-inside list-decimal text-sm text-center sm:text-left font-[family-name:var(--font-geist-mono)]">
-          <li className="mb-2">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] px-1 py-0.5 rounded font-semibold">
-              app/page.tsx
-            </code>
-            .
-          </li>
-          <li>Save and see your changes instantly.</li>
-        </ol>
+  // Refs
+  const mapRef = useRef<HTMLDivElement>(null);
+  const pendingThrow = useRef(false);
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="https://nextjs.org/icons/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:min-w-44"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  // Core state
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [selectedCountry, setSelectedCountry] = useState<Country | null>(null);
+  const [dartTarget, setDartTarget] = useState({ x: 0, y: 0 });
+
+  // Modal
+  const [isModalOpen, setIsModalOpen] = useState(false);
+
+  // API data
+  const [weatherData, setWeatherData] = useState<WeatherResponse | null>(null);
+  const [funFact, setFunFact] = useState<string | null>(null);
+  const [slackMessage, setSlackMessage] = useState<string | null>(null);
+  const [isLoadingWeather, setIsLoadingWeather] = useState(false);
+  const [isLoadingInfo, setIsLoadingInfo] = useState(false);
+
+  // ── Start fetching as soon as the dart is in flight ────────────────────────
+  useEffect(() => {
+    if (phase !== "flying" || !selectedCountry) return;
+
+    setWeatherData(null);
+    setFunFact(null);
+    setSlackMessage(null);
+    setIsLoadingWeather(true);
+    setIsLoadingInfo(true);
+
+    fetch(`/api/weather?lat=${selectedCountry.lat}&lng=${selectedCountry.lng}`)
+      .then((r) => r.json() as Promise<WeatherResponse>)
+      .then((w) => {
+        setWeatherData(w);
+        setIsLoadingWeather(false);
+
+        // Chain: country-info needs weather data
+        return fetch("/api/country-info", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            countryCode: selectedCountry.code,
+            countryName: selectedCountry.name,
+            capital: selectedCountry.capital,
+            temperature: w.temperature,
+            weatherDescription: w.description,
+          }),
+        });
+      })
+      .then((r) => r.json() as Promise<CountryInfoResponse>)
+      .then((info) => {
+        setFunFact(info.funFact);
+        setSlackMessage(info.slackMessage);
+      })
+      .catch(() => {})
+      .finally(() => setIsLoadingInfo(false));
+  }, [phase, selectedCountry]);
+
+  // ── Throw: pick random country, wait for projection ────────────────────────
+  const throwDart = useCallback(() => {
+    if (phase === "flying" || phase === "preparing") return;
+
+    const country = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
+    pendingThrow.current = true;
+    setSelectedCountry(country);
+    setPhase("preparing");
+  }, [phase]);
+
+  // Called by WorldMap's ProjectionBridge with the exact SVG coordinates
+  const handleCountryProjected = useCallback(
+    (svgX: number, svgY: number, svgWidth: number, svgHeight: number) => {
+      if (!pendingThrow.current) return;
+      pendingThrow.current = false;
+
+      const rect = mapRef.current?.getBoundingClientRect();
+      if (!rect) return;
+
+      setDartTarget({
+        x: rect.left + (svgX / svgWidth) * rect.width,
+        y: rect.top + (svgY / svgHeight) * rect.height,
+      });
+      setPhase("flying");
+    },
+    []
+  );
+
+  // Called by DartAnimation when it finishes
+  const handleLanded = useCallback(() => {
+    setPhase("landed");
+    setIsModalOpen(true);
+  }, []);
+
+  // Called by CountryModal "Relancer" or close button
+  const handleClose = useCallback(() => {
+    setIsModalOpen(false);
+    setPhase("idle");
+    setSelectedCountry(null);
+  }, []);
+
+  // ── Render ─────────────────────────────────────────────────────────────────
+  return (
+    <main
+      className="relative h-screen flex flex-col overflow-hidden"
+      style={{
+        background: "linear-gradient(160deg, #0f0f1a 0%, #1a1a2e 60%, #0f0f23 100%)",
+      }}
+    >
+      {/* ── Header ─────────────────────────────────────────────────────────── */}
+      <header className="shrink-0 text-center pt-6 pb-3 px-4">
+        <h1 className="text-3xl sm:text-4xl font-bold text-white tracking-tight">
+          DartAway 🎯
+        </h1>
+        <p className="text-slate-400 mt-1 text-sm sm:text-base">
+          Laisse le destin choisir ta prochaine destination
+        </p>
+      </header>
+
+      {/* ── World Map — 70 vh ───────────────────────────────────────────────── */}
+      <div
+        ref={mapRef}
+        className="mx-4 rounded-2xl overflow-hidden shadow-2xl border border-white/10"
+        style={{ height: "70vh" }}
+      >
+        <WorldMap
+          selectedCountryCode={
+            phase !== "idle" ? (selectedCountry?.code ?? null) : null
+          }
+          dartPosition={
+            selectedCountry
+              ? { lat: selectedCountry.lat, lng: selectedCountry.lng }
+              : null
+          }
+          isAnimating={phase === "flying"}
+          onCountryProjected={handleCountryProjected}
+        />
+      </div>
+
+      {/* ── Throw button — fixed bottom centre ─────────────────────────────── */}
+      <div className="fixed bottom-6 left-0 right-0 flex justify-center z-30 pointer-events-none">
+        <div className="pointer-events-auto">
+          <ThrowButton
+            onThrow={throwDart}
+            isAnimating={phase === "flying" || phase === "preparing"}
+            disabled={isModalOpen}
+          />
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-6 flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="https://nextjs.org/icons/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="https://nextjs.org/icons/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="https://nextjs.org/icons/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
+      </div>
+
+      {/* ── Dart animation — global overlay ────────────────────────────────── */}
+      <DartAnimation
+        targetX={dartTarget.x}
+        targetY={dartTarget.y}
+        isVisible={phase === "flying"}
+        onLanded={handleLanded}
+      />
+
+      {/* ── Country modal ──────────────────────────────────────────────────── */}
+      <CountryModal
+        isOpen={isModalOpen}
+        onClose={handleClose}
+        country={selectedCountry}
+        weather={weatherData}
+        funFact={funFact}
+        slackMessage={slackMessage}
+        isLoading={isLoadingWeather || isLoadingInfo}
+      />
+    </main>
   );
 }
